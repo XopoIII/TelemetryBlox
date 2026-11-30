@@ -596,7 +596,7 @@ lefthook install   # the git hooks
 | `sh scripts/check-package.sh` | The pesde archive carries all of `src/` |
 | `lefthook run pre-commit --all-files` | Every pre-commit gate over the whole tree |
 
-See [CLAUDE.md](CLAUDE.md) for the rules and [CHANGELOG.md](CHANGELOG.md) for what is and is not done.
+See [AGENTS.md](AGENTS.md) for the rules and [CHANGELOG.md](CHANGELOG.md) for what is and is not done.
 
 ## License
 
