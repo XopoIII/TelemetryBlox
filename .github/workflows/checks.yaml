@@ -70,9 +70,9 @@ jobs:
       - uses: actions/checkout@v7.0.1
 
       # The Worker's tests run on Node's own SQLite (node:sqlite), which D1 is.
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.9.0
+          node-version: 26.15.0
 
       # Before the install: a lock that names a private mirror fails `npm ci` with a network error
       # that says nothing of the cause.

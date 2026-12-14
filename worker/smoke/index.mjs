@@ -11,6 +11,8 @@
 // Run by scripts/check-worker.sh after the build (worker/dist is what it serves).
 
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
 import { schema, statements } from "../testing/index.mjs";
@@ -19,16 +21,38 @@ const KEY = "smoke-key";
 // dispatchFetch resolves the host for real; localhost is the one name that always resolves.
 const HOST = "http://localhost";
 
-// `modules: true` has miniflare follow the entry's imports from disk, so the smoke serves the
-// exact files a game installs: worker/dist as it is committed.
+// Miniflare 5 takes a worker as a build output: the module manifest it would have uploaded, and
+// its bindings as typed entries. The manifest names every module from the repository root, so the
+// entry's relative imports resolve to the committed `worker/dist` files themselves. They are ES
+// modules whatever their `.js` extension says, which is why each one says so.
+const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+const DIST = join(ROOT, "worker", "dist");
+const ENTRY = fileURLToPath(new URL("./entry.mjs", import.meta.url));
+const moduleName = (path) => relative(ROOT, path).split(sep).join("/");
+
+const modules = {};
+const addModule = (path) => {
+	modules[moduleName(path)] = { type: "esm", contents: readFileSync(path, "utf8") };
+};
+addModule(ENTRY);
+for (const file of readdirSync(DIST, { recursive: true })) {
+	if (file.endsWith(".js")) addModule(join(DIST, file));
+}
+
 const mf = new Miniflare({
-	scriptPath: fileURLToPath(new URL("./entry.mjs", import.meta.url)),
-	modules: true,
-	// The kit's dist is `.js`, which the module rules read as CommonJS without this.
-	modulesRules: [{ type: "ESModule", include: ["**/*.js"] }],
-	compatibilityDate: "2026-01-01",
-	d1Databases: ["DB"],
-	bindings: { INGEST_KEY: KEY },
+	workers: [
+		{
+			config: {
+				name: "smoke",
+				compatibilityDate: "2026-01-01",
+				manifest: { mainModule: moduleName(ENTRY), modulesRoot: ROOT, modules },
+				env: {
+					DB: { type: "d1", id: "DB" },
+					INGEST_KEY: { type: "text", value: KEY },
+				},
+			},
+		},
+	],
 });
 
 const fail = (problem) => {

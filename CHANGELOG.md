@@ -4,6 +4,29 @@ Every release is listed here, newest first. The format follows Keep a Changelog,
 semantic versioning. One version names both halves: the pesde package and the Worker a game installs
 by the same tag.
 
+## 0.9.10 - 2026-12-14
+
+The pipe and the Worker are those of 0.9.9: `src/` and `worker/dist` do not change, the wire is as
+it was (`schemaVersion` 1) and no migration is added. A game that moves to it changes a version
+number and a tag, and need not deploy for it.
+
+### Changed
+
+- **Every tool is at its latest stable release.** The rokit pins move to LuneBlox 0.15.1,
+  luau-lsp 1.71.0, Selene 0.33.0, StyLua 2.7.0, lefthook 2.3.2 and pesde 0.7.6+registry.0.2.4; the
+  Worker's tools to Biome 2.6.11, `@cloudflare/workers-types` 5.20261210.1 and miniflare
+  5.20261208.1, with sharp and undici lifted to 0.35.6 and 8.14.1; and CI to `actions/setup-node`
+  v7.2.0 on Node 26.15.0. `actions/checkout`, `CompeyDev/setup-rokit`, gitleaks and TypeScript were
+  already at their latest. The `.luaurc` alias follows LuneBlox's typedefs, and no source file
+  changes.
+
+### Fixed
+
+- **The smoke runs on miniflare 5.** Its constructor now takes a worker as a build output: the
+  module manifest and typed bindings, so the smoke builds the manifest from `worker/dist` itself
+  and declares each `.js` an ES module, as the old module rule did. `biome.json` names the 2.6.11
+  schema.
+
 ## 0.9.9 - 2026-11-20
 
 The pipe of 0.9.7, with one rule changed (`src/Pipe.luau`): a post that no answer ever came back for
