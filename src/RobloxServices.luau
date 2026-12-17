@@ -137,7 +137,9 @@ function RobloxServices.build(): Services.Services
 	end
 
 	function services.onClose(fn: () -> ())
-		game:BindToClose(fn)
+		game:BindToClose(function(_: Enum.CloseReason)
+			fn()
+		end)
 	end
 
 	function services.onError(fn: (message: string, trace: string, where: string) -> ())

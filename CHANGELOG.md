@@ -4,6 +4,25 @@ Every release is listed here, newest first. The format follows Keep a Changelog,
 semantic versioning. One version names both halves: the pesde package and the Worker a game installs
 by the same tag.
 
+## 0.9.11 - 2026-12-17
+
+The Worker is that of 0.9.10: `worker/dist` does not change, the wire is as it was (`schemaVersion` 1)
+and no migration is added. `src/RobloxServices.luau` changes: a game that moves to this release
+publishes its game and need not redeploy its Worker.
+
+### Fixed
+
+- **`onClose` type-checks under the new type solver.** `services.onClose` registered the caller's
+  `() -> ()` callback with `game:BindToClose` directly; Studio's new API types declare that
+  callback as `(Enum.CloseReason) -> ()`, which is a warning under the new solver. It now registers
+  a wrapper that takes the reason and calls the callback, and the public `onClose` type is
+  unchanged.
+
+### Not done
+
+- The engine adapter is still checked against the Roblox API by the type gate only; no Roblox
+  server was run here for this entry.
+
 ## 0.9.10 - 2026-12-14
 
 The pipe and the Worker are those of 0.9.9: `src/` and `worker/dist` do not change, the wire is as
