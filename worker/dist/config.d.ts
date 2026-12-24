@@ -72,6 +72,8 @@ export interface ScanRule {
 }
 /** Yesterday, as the nightly digest's own text function is given it. */
 export interface DigestDay {
+    /** The UTC day, `YYYY-MM-DD`. */
+    day: string;
     /** Distinct players across every event. */
     players: number;
     /** Every row of the day. */

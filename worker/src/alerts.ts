@@ -14,6 +14,7 @@
  */
 
 import { type Burst, database, type Env, type Resolved, type SeenEvent, type Severity, secret, who } from "./config.js";
+import { retry } from "./retry.js";
 
 export interface Alert {
 	/** What a repeat is counted by: the same key inside its cool-down is held, not sent. */
@@ -216,8 +217,11 @@ export async function deliver(
 /** Old cool-down rows, dropped nightly: a key not sent for `alertStateDays` starts over, and so does
  * a burst whose window began that long ago. */
 export async function pruneAlertState(config: Resolved, env: Env): Promise<void> {
-	await database(env, config)
-		.prepare(`DELETE FROM alert_state WHERE sent_at < unixepoch('now', ?1)`)
-		.bind(`-${config.alertStateDays} days`)
-		.run();
+	const db = database(env, config);
+	await retry(() =>
+		db
+			.prepare(`DELETE FROM alert_state WHERE sent_at < unixepoch('now', ?1)`)
+			.bind(`-${config.alertStateDays} days`)
+			.run(),
+	);
 }

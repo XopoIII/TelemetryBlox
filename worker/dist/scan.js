@@ -11,6 +11,7 @@
  */
 import { bySeverity, deliver, send } from "./alerts.js";
 import { database, short, who } from "./config.js";
+import { retry } from "./retry.js";
 const EVENT = "json_extract(e.value,'$.event')";
 /** One column of the scan and the values it binds, numbered from `at`. */
 function column(rule, index, at) {
@@ -89,32 +90,120 @@ export async function anomalies(config, env) {
     console.log(JSON.stringify(report));
     return report;
 }
-/** Yesterday (UTC) in one message, from `events_daily`. Nothing is sent of a day with no live row. */
-export async function digest(config, env) {
-    if (!config.digest)
-        return false;
-    const names = ["*", ...config.digest.events];
-    const marks = names.map((_, i) => `?${i + 1}`).join(", ");
-    const res = await database(env, config)
-        .prepare(`SELECT event, SUM(events) AS events, SUM(actors) AS actors FROM events_daily
-			 WHERE day = date('now', '-1 day') AND env = 'live' AND event IN (${marks}) GROUP BY event`)
-        .bind(...names)
-        .all();
-    const rows = new Map((res.results ?? []).map((row) => [row.event, row]));
-    const all = rows.get("*");
-    if (!all)
-        return false;
-    const day = {
-        players: all.actors,
-        rows: all.events,
-        count: (event) => rows.get(event)?.events ?? 0,
-    };
-    const lines = [`${day.players} players, ${day.rows} rows`];
-    if (config.digest.events.length > 0) {
-        lines.push(config.digest.events.map((event) => `${event} ${day.count(event)}`).join("; "));
+const DAY_SECONDS = 86_400;
+const DIGEST_DAY = `SELECT value FROM retention_state WHERE name = 'digest_day'`;
+const ROLLUP_DAY = `SELECT value FROM retention_state WHERE name = 'rollup_day'`;
+const DIGEST_SAVE = `INSERT OR REPLACE INTO retention_state (name, value) VALUES ('digest_day', ?1)`;
+/** A unix second as its UTC `YYYY-MM-DD` day. */
+function isoDay(seconds) {
+    return new Date(seconds * 1000).toISOString().slice(0, 10);
+}
+async function saveDigestDay(db, value, day) {
+    try {
+        await retry(() => db.prepare(DIGEST_SAVE).bind(value).run());
+        return true;
     }
-    const said = config.digest.text ? config.digest.text(day) : lines.join("\n");
-    return send(config, env, `${config.marks.digest} ${config.game}, yesterday: ${said}`);
+    catch (error) {
+        console.error(JSON.stringify({ message: "digest_failed", day, error: String(error) }));
+        return false;
+    }
+}
+/**
+ * Finished days in one message each, from `events_daily`. A day is due once the nightly hour
+ * after it has passed: `nightlyHourUtc` on the next UTC day. A cursor in `retention_state`
+ * (`digest_day`) names the next day owed, so a night the database refused or the Worker missed
+ * is sent by a later hourly run instead of being lost; a day whose roll-up has passed with no
+ * live row is marked and skipped without a message. The cursor moves only after the message went
+ * or the day was proven empty, and a read or write D1 refuses is retried before the run gives up.
+ * Returns whether a message was sent.
+ */
+export async function digest(config, env, nowMs = Date.now()) {
+    const digestConfig = config.digest;
+    if (!digestConfig)
+        return false;
+    const db = database(env, config);
+    const names = ["*", ...digestConfig.events];
+    const marks = names.map((_, index) => `?${index + 2}`).join(", ");
+    const now = Math.floor(nowMs / 1000);
+    const today = now - (now % DAY_SECONDS);
+    const yesterday = today - DAY_SECONDS;
+    const hour = Math.floor((now - today) / 3600);
+    const due = hour >= config.nightlyHourUtc ? yesterday : yesterday - DAY_SECONDS;
+    let cursor;
+    try {
+        const row = await retry(() => db.prepare(DIGEST_DAY).first());
+        cursor = row?.value ?? yesterday;
+    }
+    catch (error) {
+        console.error(JSON.stringify({ message: "digest_failed", error: String(error) }));
+        return false;
+    }
+    if (cursor > due)
+        return false;
+    let day = cursor;
+    let sentAny = false;
+    while (day <= due) {
+        const text = isoDay(day);
+        let found;
+        try {
+            const res = await retry(() => db
+                .prepare(`SELECT event, SUM(events) AS events, SUM(actors) AS actors FROM events_daily
+						 WHERE day = ?1 AND env = 'live' AND event IN (${marks}) GROUP BY event`)
+                .bind(text, ...names)
+                .all());
+            found = res.results ?? [];
+        }
+        catch (error) {
+            console.error(JSON.stringify({ message: "digest_failed", day: text, error: String(error) }));
+            return sentAny;
+        }
+        const rows = new Map(found.map((row) => [row.event, row]));
+        const all = rows.get("*");
+        if (!all) {
+            let rolled;
+            try {
+                const row = await retry(() => db.prepare(ROLLUP_DAY).first());
+                rolled = row?.value ?? null;
+            }
+            catch (error) {
+                console.error(JSON.stringify({ message: "digest_failed", day: text, error: String(error) }));
+                return sentAny;
+            }
+            // The roll-up has passed the day and no live row exists: there is no message to send.
+            if (rolled !== null && rolled >= day + DAY_SECONDS) {
+                if (!(await saveDigestDay(db, day + DAY_SECONDS, text)))
+                    return sentAny;
+                console.log(JSON.stringify({ message: "digest", day: text, skipped: "no live rows" }));
+                day += DAY_SECONDS;
+                continue;
+            }
+            // The roll-up has not reached the day yet: a later hourly run asks again.
+            return sentAny;
+        }
+        const digestDay = {
+            day: text,
+            players: Number(all.actors ?? 0),
+            rows: Number(all.events ?? 0),
+            count: (event) => Number(rows.get(event)?.events ?? 0),
+        };
+        const lines = [`${digestDay.players} players, ${digestDay.rows} rows`];
+        if (digestConfig.events.length > 0) {
+            for (const event of digestConfig.events)
+                lines.push(`${event} ${digestDay.count(event)}`);
+        }
+        const said = digestConfig.text ? digestConfig.text(digestDay) : lines.join("\n");
+        const ok = await send(config, env, `${config.marks.digest} ${config.game}, ${text}\n${said}`);
+        if (!ok) {
+            console.error(JSON.stringify({ message: "digest_send_failed", day: text }));
+            return sentAny;
+        }
+        if (!(await saveDigestDay(db, day + DAY_SECONDS, text)))
+            return sentAny;
+        console.log(JSON.stringify({ message: "digest", day: text, sent: true }));
+        sentAny = true;
+        day += DAY_SECONDS;
+    }
+    return sentAny;
 }
 /**
  * The pipe's own watchdog (`silent`): the one failure the pipe cannot report itself, since a refused

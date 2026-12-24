@@ -13,6 +13,7 @@
  * thought about. The free plan again: an alert costs one D1 query and one row written.
  */
 import { database, secret, who } from "./config.js";
+import { retry } from "./retry.js";
 const ORDER = ["critical", "warning", "info"];
 /** The gravest first; alerts of one weight keep their order. */
 export function bySeverity(alerts) {
@@ -185,8 +186,9 @@ export async function deliver(config, env, alerts, now = Math.floor(Date.now() /
 /** Old cool-down rows, dropped nightly: a key not sent for `alertStateDays` starts over, and so does
  * a burst whose window began that long ago. */
 export async function pruneAlertState(config, env) {
-    await database(env, config)
+    const db = database(env, config);
+    await retry(() => db
         .prepare(`DELETE FROM alert_state WHERE sent_at < unixepoch('now', ?1)`)
         .bind(`-${config.alertStateDays} days`)
-        .run();
+        .run());
 }

@@ -20,8 +20,16 @@ export declare function scanSql(rules: ScanRule[]): {
 export declare function findings(config: Resolved, row: Record<string, unknown>): Alert[];
 /** The hourly scan: every live batch since the last one, by player. */
 export declare function anomalies(config: Resolved, env: Env): Promise<Record<string, unknown>>;
-/** Yesterday (UTC) in one message, from `events_daily`. Nothing is sent of a day with no live row. */
-export declare function digest(config: Resolved, env: Env): Promise<boolean>;
+/**
+ * Finished days in one message each, from `events_daily`. A day is due once the nightly hour
+ * after it has passed: `nightlyHourUtc` on the next UTC day. A cursor in `retention_state`
+ * (`digest_day`) names the next day owed, so a night the database refused or the Worker missed
+ * is sent by a later hourly run instead of being lost; a day whose roll-up has passed with no
+ * live row is marked and skipped without a message. The cursor moves only after the message went
+ * or the day was proven empty, and a read or write D1 refuses is retried before the run gives up.
+ * Returns whether a message was sent.
+ */
+export declare function digest(config: Resolved, env: Env, nowMs?: number): Promise<boolean>;
 /**
  * The pipe's own watchdog (`silent`): the one failure the pipe cannot report itself, since a refused
  * post leaves no row to carry a `telemetry_drop` — which is exactly what happened on 2026-10-28 and

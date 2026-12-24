@@ -44,7 +44,7 @@ export function createKit(given) {
         deliver: (env, alerts, now) => deliver(config, env, alerts, now),
         send: (env, message, channel) => send(config, env, message, channel),
         anomalies: (env) => anomalies(config, env),
-        digest: (env) => digest(config, env),
+        digest: (env, now) => digest(config, env, now),
         silent: (env) => silent(config, env),
         retention: (env) => retention(config, env),
         rollUp: (env) => rollUp(config, env),
@@ -124,25 +124,34 @@ export function createWorker(given) {
     }
     return {
         async scheduled(event, env, ctx) {
+            const nightly = kit.isNightly(event.scheduledTime);
             const hourly = kit.anomalies(env).catch(logged("anomalies_failed"));
             // A pipe that is silent sends no row to say so: the watchdog asks the table itself.
             const watchdog = kit.silent(env).catch(logged("silent_failed"));
-            if (!kit.isNightly(event.scheduledTime)) {
-                // The finished days move forward every hour, not only at night, so a backlog a night
-                // could not finish drains through the day; then a day's rows past the budget go before
-                // the night, so D1 never holds two days of them. Both share the run's query budget.
-                ctx.waitUntil(Promise.all([hourly, watchdog])
-                    .then(() => kit.rollUp(env))
-                    .then((rolled) => kit.hourlyWall(env, rolled.queries))
-                    .catch(logged("size_wall_failed")));
-                return;
-            }
-            // The digest reads the roll-up, so it follows the retention that makes it.
-            ctx.waitUntil(Promise.all([hourly, watchdog])
-                .then(() => kit.retention(env))
-                .then(() => kit.digest(env))
-                .then(() => pruneAlertState(config, env))
-                .catch(logged("nightly_failed")));
+            const run = async () => {
+                await Promise.all([hourly, watchdog]);
+                // The finished day is rolled up before the digest reads it; every run does this so a
+                // backlog drains through the day, not only at night. Both keep the run's query budget.
+                let used = 0;
+                await kit
+                    .rollUp(env)
+                    .then((rolled) => {
+                    used = rolled.queries;
+                })
+                    .catch(logged("rollup_failed"));
+                // The digest and the cool-down cleanup go before the night's heavy pruning, whose long
+                // statements can spend D1's ten-second window and refuse what follows them. Each step
+                // catches on its own: a failure in one never takes the next with it.
+                await kit.digest(env, event.scheduledTime).catch(logged("digest_failed"));
+                if (nightly) {
+                    await pruneAlertState(config, env).catch(logged("alert_state_prune_failed"));
+                    await kit.retention(env).catch(logged("retention_failed"));
+                    return;
+                }
+                // Then a day's rows past the budget go before the night, so D1 never holds two days of them.
+                await kit.hourlyWall(env, used).catch(logged("size_wall_failed"));
+            };
+            ctx.waitUntil(run().catch(logged("cron_failed")));
         },
         async fetch(request, env, ctx) {
             try {
