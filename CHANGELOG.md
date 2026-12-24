@@ -4,6 +4,23 @@ Every release is listed here, newest first. The format follows Keep a Changelog,
 semantic versioning. One version names both halves: the pesde package and the Worker a game installs
 by the same tag.
 
+## 0.9.13 - 2026-12-24
+
+The Worker and the pipe are those of 0.9.12 byte for byte (`worker/dist` and `src/` do not change),
+the wire is as it was (`schemaVersion` 1) and no migration is added. This release exists so the tag's
+Release workflow can run green: the 0.9.12 tag's run failed at `pesde publish` with "package version
+already exists" because the release notes still told a releaser to publish by hand before CI did.
+
+### Changed
+
+- **A release is published by the tag's Release workflow, not by hand before it.** Pushing the tag
+  runs every gate, publishes the pesde package and creates the GitHub release; running
+  `pesde publish` by hand first makes that run fail with "package version already exists".
+
+### Not done
+
+- Nothing on the Worker or the pipe changed from 0.9.12; its evidence stands.
+
 ## 0.9.12 - 2026-12-24
 
 The pipe's `src/` does not change and the wire is as it was (`schemaVersion` 1); no migration is
