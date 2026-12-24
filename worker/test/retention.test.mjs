@@ -138,7 +138,7 @@ test("a night expands the batches twice, and warns past nightlyReadWarn", async 
 /** The Worker's cron handler at `hour` UTC, waited for. */
 async function cron(env, hour, handler) {
 	const waited = [];
-	await handler.scheduled({ scheduledTime: Date.UTC(2026, 9, 4, hour, 17) }, env, {
+	await handler.scheduled({ scheduledTime: (TODAY + hour * HOUR) * 1000 + 17 * 60 * 1000 }, env, {
 		waitUntil: (p) => waited.push(p),
 	});
 	await Promise.all(waited);

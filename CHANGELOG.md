@@ -4,6 +4,36 @@ Every release is listed here, newest first. The format follows Keep a Changelog,
 semantic versioning. One version names both halves: the pesde package and the Worker a game installs
 by the same tag.
 
+## 0.9.12 - 2026-12-24
+
+The pipe's `src/` does not change and the wire is as it was (`schemaVersion` 1); no migration is
+added. `digest_day` lives in the existing `retention_state` table. A game need not publish its
+game; it deploys its Worker.
+
+### Fixed
+
+- **A missed digest is caught up instead of lost.** The nightly job ran the roll-up, prune and
+  digest in one promise chain, so a D1 refusal or error in a heavy step dropped the digest and the
+  cool-down cleanup with it: on a game's D1, where the nightly prune took 5 to 11 seconds and the
+  hourly size count 5 to 6, the 03:23 run reached the prune but not the digest for days in a row.
+  Every scheduled run now rolls the finished day up first, then sends the digest, then runs the
+  cleanup and the night's pruning, each with its own catch and log line so one failure cannot take
+  the next step. `retention_state.digest_day` marks the next day owed: a day is due once the
+  nightly hour after it has passed, a day whose roll-up passed with no live row is marked and
+  skipped, a day whose Telegram send failed is left owed for the next hourly run, and missed days
+  are sent in order. Reads and writes the digest and `pruneAlertState` make are retried a few
+  times when D1 refuses them.
+- **The digest names the day it covers and lists one event a line.** `DigestDay` carries `day`
+  (`YYYY-MM-DD`); the header says the date instead of "yesterday", which a late digest could not
+  honestly say, and the default body puts each event on its own line. A game's own `digest.text`
+  still replaces the body.
+
+### Not done
+
+- No deployed Worker or Cloudflare D1 was exercised from this repository; the rules are proven by
+  the Worker's 124 tests and the workerd smoke gate. A game's next night is the check that the
+  deployed Worker catches up and the old `alert_state` rows are pruned.
+
 ## 0.9.11 - 2026-12-17
 
 The Worker is that of 0.9.10: `worker/dist` does not change, the wire is as it was (`schemaVersion` 1)

@@ -25,6 +25,12 @@ beforeEach(recordTelegram);
 /** `count` rows of `event` for one player. */
 const repeat = (count, event) => Array.from({ length: count }, () => event);
 
+/** The UTC day of this test run, as unix seconds, and the day before it as `YYYY-MM-DD`. */
+const TODAY = Math.floor(NOW / DAY) * DAY;
+const YESTERDAY_TEXT = new Date((TODAY - DAY) * 1000).toISOString().slice(0, 10);
+/** 04:00 UTC after the yesterday's night: the digest of yesterday is due. */
+const AFTER_NIGHT = (TODAY + 4 * 3600) * 1000;
+
 test("the hourly scan reads only batches newer than its last, and says who stood at a limit", async () => {
 	const env = environment();
 	// A first run on an empty table only sets the cursor.
@@ -131,39 +137,48 @@ test("a game with no scan rules only moves the cursor, and one rule may be grave
 
 test("the nightly digest says yesterday in one message, and nothing of a day with no players", async () => {
 	const env = environment();
-	assert.equal(await kit.digest(env), false);
+	assert.equal(await kit.digest(env, AFTER_NIGHT), false);
 	assert.equal(telegram.sent.length, 0);
 	const insert = env.DB.raw.prepare(
-		"INSERT INTO events_daily (day, event, env, universe_id, events, actors) VALUES (date('now','-1 day'), ?, ?, 'u', ?, ?)",
+		"INSERT INTO events_daily (day, event, env, universe_id, events, actors) VALUES (?, ?, ?, 'u', ?, ?)",
 	);
-	insert.run("*", "live", 900, 12);
-	insert.run("purchase", "live", 3, 2);
-	insert.run("server_error", "live", 1, 0);
-	insert.run("feed", "live", 400, 12);
-	insert.run("purchase", "studio", 50, 1);
-	insert.run("*", "test", 70, 1);
-	assert.equal(await kit.digest(env), true);
-	// The events of the alert table, in its order; `feed` is not in it.
+	env.DB.raw.exec(`INSERT INTO retention_state (name, value) VALUES ('rollup_day', ${TODAY})`);
+	insert.run(YESTERDAY_TEXT, "*", "live", 900, 12);
+	insert.run(YESTERDAY_TEXT, "purchase", "live", 3, 2);
+	insert.run(YESTERDAY_TEXT, "server_error", "live", 1, 0);
+	insert.run(YESTERDAY_TEXT, "feed", "live", 400, 12);
+	insert.run(YESTERDAY_TEXT, "purchase", "studio", 50, 1);
+	insert.run(YESTERDAY_TEXT, "*", "test", 70, 1);
+	assert.equal(await kit.digest(env, AFTER_NIGHT), true);
+	// The events of the alert table, in its order, each on its own line; `feed` is not in it.
 	assert.deepEqual(texts(), [
 		[
-			"[digest] Example Game, yesterday: 12 players, 900 rows",
-			"server_error 1; save_failed 0; telemetry_drop 0; receipt 0; purchase 3",
+			`[digest] Example Game, ${YESTERDAY_TEXT}`,
+			"12 players, 900 rows",
+			"server_error 1",
+			"save_failed 0",
+			"telemetry_drop 0",
+			"receipt 0",
+			"purchase 3",
 		].join("\n"),
 	]);
+	// The message is marked, so a second run that day says nothing again.
+	assert.equal(await kit.digest(env, AFTER_NIGHT), false);
+	assert.equal(telegram.sent.length, 1);
 });
 
 test("the digest's events and words are the game's to say, and it can be turned off", async () => {
 	const fill = (env) =>
 		env.DB.raw.exec(
 			`INSERT INTO events_daily (day, event, env, universe_id, events, actors) VALUES
-			 (date('now','-1 day'), '*', 'live', 'u', 900, 12), (date('now','-1 day'), 'feed', 'live', 'u', 400, 12)`,
+			 ('${YESTERDAY_TEXT}', '*', 'live', 'u', 900, 12), ('${YESTERDAY_TEXT}', 'feed', 'live', 'u', 400, 12)`,
 		);
 	const listed = createKit({ ...CONFIG, digest: { events: ["feed", "feast"] } });
 	const own = createKit({
 		...CONFIG,
 		digest: {
 			events: ["feed"],
-			text: (day) => `${day.players} came and fed ${day.count("feed")} times in ${day.rows} rows`,
+			text: (day) => `${day.players} came and fed ${day.count("feed")} times in ${day.rows} rows on ${day.day}`,
 		},
 	});
 	const off = createKit({ ...CONFIG, digest: false });
@@ -171,12 +186,12 @@ test("the digest's events and words are the game's to say, and it can be turned 
 	for (const made of [listed, own, off, bare]) {
 		const env = environment();
 		fill(env);
-		assert.equal(await made.digest(env), made !== off);
+		assert.equal(await made.digest(env, AFTER_NIGHT), made !== off);
 	}
 	assert.deepEqual(texts(), [
-		"[digest] Example Game, yesterday: 12 players, 900 rows\nfeed 400; feast 0",
-		"[digest] Example Game, yesterday: 12 came and fed 400 times in 900 rows",
-		"[digest] Example Game, yesterday: 12 players, 900 rows",
+		`[digest] Example Game, ${YESTERDAY_TEXT}\n12 players, 900 rows\nfeed 400\nfeast 0`,
+		`[digest] Example Game, ${YESTERDAY_TEXT}\n12 came and fed 400 times in 900 rows on ${YESTERDAY_TEXT}`,
+		`[digest] Example Game, ${YESTERDAY_TEXT}\n12 players, 900 rows`,
 	]);
 });
 
@@ -191,10 +206,11 @@ test("one cron an hour: only the run in the third UTC hour is the nightly one, o
 	assert.deepEqual(nights(createKit({ game: "x", nightlyHourUtc: 23 })), [23]);
 });
 
-/** Runs the Worker's cron handler at `hour` UTC and waits for everything it started. */
-async function cron(env, hour) {
+/** Runs the Worker's cron handler at `hour` UTC today and waits for everything it started. */
+async function cron(env, hour, handler = worker) {
 	const waited = [];
-	await worker.scheduled({ scheduledTime: Date.UTC(2026, 9, 4, hour, 17) }, env, {
+	const scheduledTime = (TODAY + hour * 3600) * 1000 + 17 * 60 * 1000;
+	await handler.scheduled({ scheduledTime }, env, {
 		waitUntil: (p) => waited.push(p),
 	});
 	await Promise.all(waited);
@@ -212,7 +228,8 @@ test("an hourly run scans and rolls the finished day up; the nightly run also pr
 	// rather than let it depend on the UTC hour the test runs at.
 	env.DB.raw.prepare("UPDATE batches SET received_at = ? WHERE id = 1").run(YESTERDAY + 60);
 	env.DB.raw.exec("INSERT INTO alert_state (key, sent_at, held, released) VALUES ('old', 1000, 0, 0)");
-	await cron(env, 14);
+	// Before the night's hour there is no digest yet; the roll-up still drains hourly.
+	await cron(env, 0);
 	// The hourly run now drains the first-seen step as well as the roll-up, so both cursors stand at
 	// the batch it read.
 	assert.deepEqual(rows(env, "SELECT name, batch_id FROM alert_cursor ORDER BY name"), [
@@ -234,12 +251,147 @@ test("an hourly run scans and rolls the finished day up; the nightly run also pr
 	]);
 	assert.deepEqual(texts(), [
 		[
-			"[digest] Example Game, yesterday: 2 players, 2 rows",
-			"server_error 0; save_failed 0; telemetry_drop 0; receipt 0; purchase 0",
+			`[digest] Example Game, ${YESTERDAY_TEXT}`,
+			"2 players, 2 rows",
+			"server_error 0",
+			"save_failed 0",
+			"telemetry_drop 0",
+			"receipt 0",
+			"purchase 0",
 		].join("\n"),
 	]);
 	// A cool-down row not touched for a week is dropped with the night.
 	assert.equal(rows(env, "SELECT COUNT(*) AS n FROM alert_state")[0].n, 0);
+});
+
+test("a missed night is caught up by the next hourly run, once, and the day is marked", async () => {
+	const env = environment();
+	await call(env, "/ingest", {
+		body: batch([
+			{ event: "feed", actor: "u_a", t: YESTERDAY },
+			{ event: "feed", actor: "u_b", t: YESTERDAY },
+		]),
+	});
+	env.DB.raw.prepare("UPDATE batches SET received_at = ? WHERE id = 1").run(YESTERDAY + 60);
+	// The 00:17 run rolls the day up but its digest is not due before the night's hour.
+	await cron(env, 0);
+	assert.equal(telegram.sent.length, 0);
+	// The night's 03:17 run never happened; 04:17 says yesterday instead of losing it.
+	await cron(env, 4);
+	assert.equal(telegram.sent.length, 1);
+	assert.deepEqual(texts(), [
+		[
+			`[digest] Example Game, ${YESTERDAY_TEXT}`,
+			"2 players, 2 rows",
+			"server_error 0",
+			"save_failed 0",
+			"telemetry_drop 0",
+			"receipt 0",
+			"purchase 0",
+		].join("\n"),
+	]);
+	assert.deepEqual(rows(env, "SELECT name, value FROM retention_state WHERE name = 'digest_day'"), [
+		{ name: "digest_day", value: TODAY },
+	]);
+	// The next hour finds the day already said and sends nothing again.
+	await cron(env, 5);
+	assert.equal(telegram.sent.length, 1);
+});
+
+test("missed days are caught up in order, and a day with no live row is marked without a message", async () => {
+	const env = environment();
+	const twoDaysAgo = TODAY - 2 * DAY;
+	const twoDaysAgoText = new Date(twoDaysAgo * 1000).toISOString().slice(0, 10);
+	env.DB.raw.exec(
+		`INSERT INTO events_daily (day, event, env, universe_id, events, actors)
+		 VALUES ('${twoDaysAgoText}', '*', 'live', 'u', 100, 5)`,
+	);
+	env.DB.raw.exec(
+		`INSERT INTO retention_state (name, value) VALUES ('digest_day', ${twoDaysAgo}), ('rollup_day', ${TODAY})`,
+	);
+	// Two days ago has rows; yesterday is marked empty because the roll-up passed it.
+	assert.equal(await kit.digest(env, AFTER_NIGHT), true);
+	assert.deepEqual(texts(), [
+		[
+			`[digest] Example Game, ${twoDaysAgoText}`,
+			"5 players, 100 rows",
+			"server_error 0",
+			"save_failed 0",
+			"telemetry_drop 0",
+			"receipt 0",
+			"purchase 0",
+		].join("\n"),
+	]);
+	assert.deepEqual(rows(env, "SELECT name, value FROM retention_state WHERE name = 'digest_day'"), [
+		{ name: "digest_day", value: TODAY },
+	]);
+
+	// A day whose roll-up has not passed is left owed, not marked: the next hourly run asks again.
+	const waiting = environment();
+	const yesterdayStart = TODAY - DAY;
+	waiting.DB.raw.exec(
+		`INSERT INTO retention_state (name, value) VALUES ('digest_day', ${yesterdayStart}), ('rollup_day', ${yesterdayStart})`,
+	);
+	assert.equal(await kit.digest(waiting, AFTER_NIGHT), false);
+	assert.deepEqual(rows(waiting, "SELECT name, value FROM retention_state WHERE name = 'digest_day'"), [
+		{ name: "digest_day", value: yesterdayStart },
+	]);
+});
+
+test("a digest Telegram refused is retried by the next hourly run", async () => {
+	const env = environment();
+	env.DB.raw.exec(
+		`INSERT INTO events_daily (day, event, env, universe_id, events, actors)
+		 VALUES ('${YESTERDAY_TEXT}', '*', 'live', 'u', 10, 2)`,
+	);
+	env.DB.raw.exec(`INSERT INTO retention_state (name, value) VALUES ('rollup_day', ${TODAY})`);
+	telegram.answer = () => new Response("no", { status: 500 });
+	await cron(env, 4);
+	assert.equal(telegram.sent.length, 1);
+	assert.equal(rows(env, "SELECT COUNT(*) AS n FROM retention_state WHERE name = 'digest_day'")[0].n, 0);
+	telegram.answer = () => new Response("{}", { status: 200 });
+	await cron(env, 5);
+	assert.equal(telegram.sent.length, 2);
+	assert.deepEqual(rows(env, "SELECT value FROM retention_state WHERE name = 'digest_day'"), [{ value: TODAY }]);
+});
+
+test("a digest read that D1 refuses once is tried again in the same run", async () => {
+	const env = environment();
+	env.DB.raw.exec(
+		`INSERT INTO events_daily (day, event, env, universe_id, events, actors)
+		 VALUES ('${YESTERDAY_TEXT}', '*', 'live', 'u', 10, 2)`,
+	);
+	let refusals = 0;
+	const base = env.DB;
+	const flaky = {
+		...env,
+		DB: {
+			raw: base.raw,
+			prepare(sql) {
+				const statement = base.prepare(sql);
+				if (!sql.includes("FROM events_daily")) return statement;
+				return {
+					bind: (...args) => {
+						const bound = statement.bind(...args);
+						return {
+							all: async () => {
+								if (refusals === 0) {
+									refusals++;
+									throw new Error("D1_ERROR: D1 DB is overloaded");
+								}
+								return bound.all();
+							},
+							first: () => bound.first(),
+							run: () => bound.run(),
+						};
+					},
+				};
+			},
+		},
+	};
+	assert.equal(await kit.digest(flaky, AFTER_NIGHT), true);
+	assert.equal(refusals, 1);
+	assert.equal(telegram.sent.length, 1);
 });
 
 test("a game says how many days a cool-down's state is kept", async () => {
@@ -251,7 +403,7 @@ test("a game says how many days a cool-down's state is kept", async () => {
 		 ('forty-days', ${NOW - 40 * DAY}, 0, 0)`,
 	);
 	const waited = [];
-	await keeper.scheduled({ scheduledTime: Date.UTC(2026, 9, 4, 3, 17) }, env, {
+	await keeper.scheduled({ scheduledTime: (TODAY + 3 * 3600) * 1000 + 17 * 60 * 1000 }, env, {
 		waitUntil: (p) => waited.push(p),
 	});
 	await Promise.all(waited);
@@ -270,7 +422,17 @@ test("a cron run that fails is logged and breaks nothing", async () => {
 	} finally {
 		console.error = realError;
 	}
-	assert.deepEqual(lines, ["anomalies_failed", "size_wall_failed", "anomalies_failed", "nightly_failed"]);
+	assert.deepEqual(lines, [
+		"anomalies_failed",
+		"rollup_failed",
+		"digest_failed",
+		"size_wall_failed",
+		"anomalies_failed",
+		"rollup_failed",
+		"digest_failed",
+		"alert_state_prune_failed",
+		"retention_failed",
+	]);
 });
 
 test("Roblox's alert webhook is relayed, and only with the token", async () => {

@@ -46,8 +46,8 @@ export interface Kit {
     send: (env: Env, message: string, channel?: string) => Promise<boolean>;
     /** The hourly scan. */
     anomalies: (env: Env) => Promise<Record<string, unknown>>;
-    /** Yesterday's digest. */
-    digest: (env: Env) => Promise<boolean>;
+    /** Finished days owed a digest: sends them, skipping days with no live row. */
+    digest: (env: Env, now?: number) => Promise<boolean>;
     /** The pipe's own watchdog: no live batch for a while. */
     silent: (env: Env) => Promise<Record<string, unknown>>;
     /** The nightly roll-up and pruning. */

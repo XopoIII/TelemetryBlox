@@ -18,9 +18,9 @@ TelemetryBlox is two things in one repository:
 It was built and used inside a live game before it became a package, and holds nothing of any
 game: every event name, endpoint, secret's name, alert rule and threshold is handed in.
 
-> **Status: 0.9.11.** The pipe's rules and Roblox's analytics are proven by 121 specs that run off
+> **Status: 0.9.12.** The pipe's rules and Roblox's analytics are proven by 121 specs that run off
 > Roblox on LuneBlox, and each of 230 small slips in the code makes the suite fail
-> (`tests/Mutate.luau`). The Worker's 120
+> (`tests/Mutate.luau`). The Worker's 124
 > tests run against Node's own SQLite, which D1 is, and a smoke gate serves the built Worker in
 > local `workerd`. **The engine adapter has not run in a Roblox server here:**
 > `src/RobloxServices.luau`, which posts the batches and makes the `AnalyticsService` calls, is
@@ -36,7 +36,7 @@ or pin it exactly in `pesde.toml`:
 
 ```toml
 [dependencies]
-TelemetryBlox = { name = "xopoiii/telemetryblox", version = "=0.9.11", target = "roblox_server" }
+TelemetryBlox = { name = "xopoiii/telemetryblox", version = "=0.9.12", target = "roblox_server" }
 ```
 
 It has no dependencies. The experience needs **Allow HTTP Requests** on.
@@ -257,7 +257,7 @@ telemetry/
 		"deploy": "wrangler deploy"
 	},
 	"dependencies": {
-		"telemetryblox": "github:XopoIII/TelemetryBlox#v0.9.11"
+		"telemetryblox": "github:XopoIII/TelemetryBlox#v0.9.12"
 	},
 	"devDependencies": {
 		"wrangler": "4.147.0"
@@ -329,7 +329,7 @@ migrations, the example queries and the testing helpers ride in the same package
 | `cooldownSeconds` | `{ critical: 600, warning: 1800, info: 0 }` | Seconds a repeat of each weight is held. 0: never held |
 | `maxAlertsPerBatch` | 8 | Alerts one batch, or one scan, may send |
 | `scan` | none | The hourly scan: for each player, the `rows` of an event, the `sum` of a context field or its `max`, and the `limit` at or over which somebody is told |
-| `digest` | the events of `alerts` | `{ events, text }`, or `false` for no digest |
+| `digest` | the events of `alerts` | `{ events, text }`, or `false` for no digest. The header names the UTC day (`YYYY-MM-DD`); `text(day)` replaces the body, and `day` carries `day`, `players`, `rows` and `count(event)` |
 | `retentionDays` | 60 | Days raw batches are kept |
 | `alertStateDays` | 7 | Days an alert's cool-down state is kept after it last went |
 | `maxRawEvents` | 2,000,000 | Raw events kept once rolled up, whatever their age (about 300 MB). D1 holds this plus the day being collected, and the sum must fit the plan: on the free plan's 500 MB, a game sending more than about a million events a day sets it lower |
@@ -385,11 +385,15 @@ being collected, nor a batch `actors` has not read. When those alone are over th
 says so as a warning, since past the plan's size D1 refuses the ingest: that insert answers 507
 `storage_full`, any other fault 500.
 **Every night** the job rolls each finished day up into `events_daily`, keeps who was first seen when
-(`actors`), prunes raw batches past `retentionDays` or `maxRawEvents`, and sends yesterday in one
-message. It expands each event about twice: `actors` reads the batches after its cursor, and the
-roll-up the days after the last one rolled up, per event and as a whole from one expansion. Each
-event expanded is a row read, and past D1's free plan's five million a day D1 refuses the ingest
-too, so a night that reads more than `nightlyReadWarn` says so as a warning.
+(`actors`), prunes raw batches past `retentionDays` or `maxRawEvents`, and sends the digest of a
+finished day in one message. The digest and the cool-down cleanup run before the night's heavy
+pruning, each step caught on its own; a day is due once the nightly hour after it has passed, and a
+night the database refused or the Worker missed is caught up by a later hourly run from the
+`digest_day` cursor instead of being lost. It expands each event about twice: `actors` reads the
+batches after its cursor, and the roll-up the days after the last one rolled up, per event and as a
+whole from one expansion. Each event expanded is a row read, and past D1's free plan's five million
+a day D1 refuses the ingest too, so a night that reads more than `nightlyReadWarn` says so as a
+warning.
 
 ## Setting a game up
 
